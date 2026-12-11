@@ -3,10 +3,22 @@
 - **Họ và tên:** Đoàn Trung Kiên
 - **MSSV:** 24110262
 - **Đề tài:** Fan-out architecture with SNS and multiple SQS queues (AWS Learner Lab - `us-east-1`)
+- **Link repo GitHub:** https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues
+- **Tổng số giờ tuần 1:** 8.5 giờ (07/12: 2.5 giờ; 08/12: 2.5 giờ; 09/12: 3.5 giờ)
+
+## Tóm tắt công việc đã làm trong tuần 1
+
+1. Nghiên cứu cơ chế các dịch vụ: SNS, SQS, Lambda, DynamoDB, DLQ, CloudWatch, CloudFormation (mục 1).
+2. Vẽ sơ đồ kiến trúc v1 (mục 2) và mô tả luồng hoạt động 7 bước (mục 3).
+3. Lập danh sách dịch vụ AWS kèm lý do chọn (mục 4).
+4. Tạo Git repo, đưa sơ đồ và bằng chứng lên repo (mục 5).
+5. Lập kế hoạch tag (mục 6).
+6. Khởi động Learner Lab tại `us-east-1`, tạo tài nguyên đầu tiên (SNS topic, SQS queue) có gắn tag và chụp bằng chứng (mục 7).
+7. Ghi worklog tuần 1 (mục 8) và lập kế hoạch tuần 2 (mục 9).
 
 ---
 
-## 1. Tìm hiểu 5 cơ chế dịch vụ cốt lõi
+## 1. Tìm hiểu các dịch vụ cốt lõi
 
 ### Amazon SNS (Simple Notification Service)
 Đây là dịch vụ gửi và phân phối thông điệp theo mô hình Publish/Subscribe. SNS giống như một người phát thanh sẽ gửi thông báo đến tất cả những nơi đã đăng ký nhận tin.
@@ -15,6 +27,8 @@ Cụ thể trong hệ thống Fan-out:
 - **Inventory** đăng ký nhận thông tin đơn hàng.
 - **Payment** đăng ký nhận thông tin đơn hàng.
 - **Email** đăng ký nhận thông tin đơn hàng.
+
+Mỗi subscription có một **Filter Policy** dựa trên message attributes, nhờ đó mỗi hàng đợi chỉ nhận những event phù hợp với mình.
 
 **Tóm lại:** SNS Topic là nơi nhận và phân phối thông điệp.
 
@@ -26,7 +40,7 @@ Cụ thể trong hệ thống Fan-out sẽ có 3 hộp thư:
 - Hộp thư **Payment**.
 - Hộp thư **Email**.
 
-SNS gửi bản sao thông điệp đến cả ba hộp thư. Giả sử Payment đang bận hoặc tạm thời bị lỗi, message vẫn nằm trong Payment Queue để chờ xử lý. Trong khi đó, Inventory và Email vẫn có thể lấy message của chúng ra xử lý. Nhờ vậy SQS có thể tách biệt tốc độ xử lý giữa các dịch vụ.
+SNS gửi bản sao thông điệp đến các hộp thư phù hợp. Giả sử Payment đang bận hoặc tạm thời bị lỗi, message vẫn nằm trong Payment Queue để chờ xử lý. Trong khi đó, Inventory và Email vẫn có thể lấy message của chúng ra xử lý. Nhờ vậy SQS có thể tách biệt tốc độ xử lý giữa các dịch vụ.
 
 **Tóm lại:** SQS Queue là nơi lưu trữ thông điệp chờ xử lý.
 
@@ -41,14 +55,27 @@ Cụ thể trong hệ thống Fan-out:
 | Payment Lambda | Mô phỏng xử lý thanh toán |
 | Email Lambda | Gửi email |
 
-Khi SQS có message, Lambda Event Source Mapping sẽ tự động lấy message từ Queue và gọi Lambda để xử lý:
+Khi SQS có message, Lambda Event Source Mapping sẽ tự động lấy message từ Queue (theo batch) và gọi Lambda để xử lý:
 - Nếu xử lý thành công, message sẽ được xóa khỏi Queue theo cơ chế tích hợp này.
-- Nếu xử lý thất bại, message có thể được gửi lại để thử xử lý lần nữa.
+- Nếu xử lý thất bại, message không bị xóa, sẽ hiện lại sau Visibility Timeout để thử lại; vượt quá `maxReceiveCount` thì chuyển sang DLQ.
+
+**Cấu hình Concurrency trong giới hạn của Learner Lab:** Learner Lab giới hạn tối đa 10 lượt Lambda chạy đồng thời. Dự kiến đặt reserved concurrency cho 3 Lambda là 3/3/3 (tổng 9, chừa 1). Khi burst, phần message vượt khả năng xử lý sẽ nằm chờ trong queue và được thử lại. Điểm cần kiểm chứng ở tuần 2: Learner Lab có cho đặt reserved concurrency không (nếu không thì dùng Maximum concurrency của Event Source Mapping), và message bị throttle có làm tăng số lần nhận (receive count) hay không.
+
+**Quyền truy cập:** Learner Lab không cho tạo IAM user/role, nên cả 3 Lambda dùng role có sẵn `LabRole` (trong CloudFormation khai báo bằng ARN của `LabRole`, không tạo role mới).
 
 **Tóm lại:** Lambda là nơi thực hiện công việc đối với message lấy từ SQS.
 
 ### Amazon DynamoDB
 Là dịch vụ cơ sở dữ liệu NoSQL dạng key-value và document, dùng để lưu trữ trạng thái/kết quả xử lý của từng nghiệp vụ, hỗ trợ kiểm tra kết quả và hạn chế việc xử lý trùng lặp thông điệp.
+
+**Dữ liệu lưu trữ:** log xử lý của từng consumer (không lưu trạng thái đơn hàng), mỗi lần một Lambda xử lý xong một event thì ghi một bản ghi. Mục đích là đối chiếu số event đã publish với số event đã xử lý để chứng minh không mất message.
+
+**Thiết kế khóa (dự kiến):**
+- **Partition Key:** `eventId` (String) – mã định danh duy nhất của mỗi sự kiện.
+- **Sort Key:** `consumer` (String: `inventory` | `payment` | `email`) – mỗi event có tối đa 3 bản ghi, mỗi consumer một bản.
+- Thuộc tính khác: `orderId`, `eventType`, `status`, `processedAt`.
+- Lý do chọn: một đơn hàng (`orderId`) có thể phát sinh nhiều event khác nhau, nên dùng `eventId` làm khóa để mỗi bản ghi là duy nhất; cặp (`eventId`, `consumer`) cũng giúp chống ghi trùng khi SQS giao message nhiều hơn một lần (ghi có điều kiện `attribute_not_exists`).
+- Chế độ tính phí: On-demand, không cần cấu hình capacity.
 
 ### Dead Letter Queue (DLQ)
 Là hàng đợi dành riêng để chứa những message không thể xử lý thành công sau số lần thử được cấu hình.
@@ -59,6 +86,8 @@ Ví dụ: Khách hàng đặt đơn `ORD001`. SNS gửi message đến ba SQS Qu
 
 ### Amazon CloudWatch
 Là dịch vụ theo dõi, giám sát và cảnh báo tình trạng hoạt động của AWS resources. Trong hệ thống, nó sẽ giám sát số message đang hiển thị và có thể được nhận trong Queue; nếu số message trong DLQ lớn hơn 0 thì kích hoạt cảnh báo.
+
+**Cách cảnh báo (dự kiến):** tạo Alarm trên metric `ApproximateNumberOfMessagesVisible` của DLQ với điều kiện `> 0`; khi Alarm chuyển sang `ALARM`, action gửi vào SNS topic `dlq-alert` và topic này gửi email cho quản trị viên.
 
 ### AWS CloudFormation
 Là dịch vụ Infrastructure as Code (IaC – Hạ tầng dưới dạng mã) cho phép định nghĩa, khởi tạo và quản lý toàn bộ tài nguyên AWS thông qua một file cấu hình (template dạng YAML hoặc JSON), thay vì phải thao tác thủ công từng bước trên giao diện Console.
@@ -73,6 +102,8 @@ Thay vì tạo riêng lẻ từng thành phần, toàn bộ hệ thống gồm S
 ---
 
 ## 2. Sơ đồ kiến trúc hệ thống
+
+Sơ đồ kiến trúc v1 (file trong repo: `docs/architecture-v1.png`):
 
 ![Sơ đồ kiến trúc Fan-out SNS + SQS](./architecture-v1.png)
 
@@ -130,12 +161,12 @@ Quy trình hoạt động của hệ thống được chia thành các bước n
 
 ---
 
-## 5. Tạo Git repo & Minh chứng
+## 5. Git repo và bằng chứng
 
-- **Link repo:** `https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues`
-- **Thư mục minh chứng Tuần 1:** `../evidence/week-1/`
-  - `../evidence/week-1/week1-sns-topic-tags.jpg`
-  - `../evidence/week-1/week1-sqs-queue-tags.jpg`
+- **Link repo:** https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues
+- **Thư mục bằng chứng tuần 1:** https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues/tree/main/evidence/week-1
+  - [week1-sns-topic-tags.jpg](https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues/blob/main/evidence/week-1/week1-sns-topic-tags.jpg)
+  - [week1-sqs-queue-tags.jpg](https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues/blob/main/evidence/week-1/week1-sqs-queue-tags.jpg)
 
 ---
 
@@ -158,10 +189,10 @@ Quy ước tag áp dụng thống nhất cho toàn bộ tài nguyên: **`Project
 
 ## 7. Tạo tài nguyên đầu tiên
 
-Đã khởi động môi trường AWS Learner Lab tại region `us-east-1`, tạo thử SNS topic và SQS queue với đầy đủ 2 tag `Project = FanOut-SNS-SQS` và `Owner = 24110262`, chụp ảnh minh chứng (thấy rõ Account ID, Region và thời gian thực hiện) lưu tại `evidence/week-1/`, sau đó đã dọn dẹp tài nguyên thử nghiệm để tiết kiệm ngân sách Lab.
+Đã khởi động môi trường AWS Learner Lab tại region `us-east-1`, tạo thử SNS topic `test-order-topic` và SQS queue `test-order-queue` với đầy đủ 2 tag `Project = FanOut-SNS-SQS` và `Owner = 24110262`, chụp ảnh minh chứng (thấy rõ Account ID, Region và thời gian thực hiện) lưu tại `evidence/week-1/`, sau đó đã dọn dẹp tài nguyên thử nghiệm để tiết kiệm ngân sách Lab.
 
-- Xem ảnh SNS: `../evidence/week-1/week1-sns-topic-tags.jpg`
-- Xem ảnh SQS: `../evidence/week-1/week1-sqs-queue-tags.jpg`
+- Ảnh SNS: [week1-sns-topic-tags.jpg](https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues/blob/main/evidence/week-1/week1-sns-topic-tags.jpg)
+- Ảnh SQS: [week1-sqs-queue-tags.jpg](https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues/blob/main/evidence/week-1/week1-sqs-queue-tags.jpg)
 
 ---
 
@@ -170,6 +201,19 @@ Quy ước tag áp dụng thống nhất cho toàn bộ tài nguyên: **`Project
 | Ngày | Đầu việc đã thực hiện | Số giờ | Dịch vụ / Tài nguyên AWS | Minh chứng | Vấn đề gặp phải & Cách khắc phục |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | 07/12/2026 | Đọc đề bài, tài liệu hướng dẫn & rubric; nghiên cứu cơ chế SNS (Pub/Sub, Filter Policy), SQS (Queue, Visibility Timeout, DLQ, `maxReceiveCount`) và Lambda (Event Source Mapping, Concurrency ≤ 10, `LabRole`) | 2.5 | SNS, SQS, Lambda, IAM (`LabRole`) | Ghi chú nghiên cứu & mục 1 báo cáo | Phân biệt rõ vai trò SNS phân phối và SQS lưu đệm/thử lại để tránh nhầm lẫn luồng lỗi |
-| 08/12/2026 | Nghiên cứu thêm DynamoDB, CloudWatch Alarm và CloudFormation; phác thảo luồng xử lý 7 bước và bảng lý do chọn dịch vụ | 2.5 | DynamoDB, CloudWatch, CloudFormation | Mục 1, luồng hoạt động & bảng dịch vụ | Xác định cách theo dõi DLQ qua metric và đóng gói toàn bộ tài nguyên vào 1 template CloudFormation |
+| 08/12/2026 | Nghiên cứu thêm DynamoDB, CloudWatch Alarm và CloudFormation; phác thảo luồng xử lý 7 bước và bảng lý do chọn dịch vụ | 2.5 | DynamoDB, CloudWatch, CloudFormation | Mục 1, mục 3 và mục 4 báo cáo | Xác định cách theo dõi DLQ qua metric và đóng gói toàn bộ tài nguyên vào 1 template CloudFormation |
 | 09/12/2026 | Vẽ sơ đồ kiến trúc v1; tạo Git repo; khởi động AWS Learner Lab tại `us-east-1`, tạo thử SNS topic và SQS queue có gắn tag `Project` và `Owner`, chụp ảnh minh chứng và dọn dẹp tài nguyên test | 3.5 | SNS (`test-order-topic`), SQS (`test-order-queue`), Learner Lab (`us-east-1`) | Repo GitHub, sơ đồ kiến trúc, 2 ảnh chụp Console có Account ID/Region/ngày giờ | Ban đầu tạo nhầm 1 tag (`Key=Project`, `Value=Owner`); đã sửa thành 2 tag riêng biệt (`Project=FanOut-SNS-SQS`, `Owner=24110262`) rồi xóa tài nguyên test sau khi chụp ảnh |
 | **Tổng** | | **8.5** | | | **Đạt tối thiểu 8.0 giờ/tuần** |
+
+---
+
+## 9. Kế hoạch tuần 2
+
+Mục tiêu: triển khai các chức năng cốt lõi trên AWS và kiểm thử từng thành phần.
+
+1. Chốt schema order event (`eventId`, `orderId`, `eventType`, ...) và giá trị message attribute dùng cho Filter Policy của 3 queue.
+2. Tạo SNS topic `order-events`, 3 SQS queue, DLQ `order-dlq` với redrive policy, queue policy chỉ cho phép topic gửi vào, gắn tag Project/Owner.
+3. Cấu hình subscription SNS → SQS kèm Filter Policy; kiểm thử lọc message (event khớp 1 queue, nhiều queue, không khớp queue nào).
+4. Tạo DynamoDB table `order-processing-logs` và 3 Lambda consumer dùng `LabRole`; gắn Event Source Mapping; đặt concurrency trong giới hạn 10 và kiểm chứng hành vi.
+5. Viết script publisher (CloudShell hoặc AWS CLI/Python) và kiểm thử từng thành phần; chụp bằng chứng có Account ID, Region, thời gian và lưu vào `evidence/week-2/`.
+6. Commit code lên Git, cập nhật sơ đồ nếu thiết kế thay đổi, ghi worklog tuần 2, dọn dẹp tài nguyên sau mỗi buổi làm việc.
