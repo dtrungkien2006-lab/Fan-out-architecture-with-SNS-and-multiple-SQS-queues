@@ -136,8 +136,8 @@ Mã nguồn và tài liệu: `lambda/consumer.py`, `scripts/publisher.py`, `docs
 
 | Ngày | Đầu việc đã thực hiện | Số giờ | Dịch vụ / Tài nguyên AWS | Minh chứng | Vấn đề gặp phải & Cách khắc phục |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| 16/12/2026 | Chuẩn bị CloudShell; chốt schema và Filter Policy; tạo SNS topic, DLQ, 3 SQS queue, subscription; test lọc; tạo DynamoDB; tạo 3 Lambda, trigger SQS, Reserved concurrency 3; chạy script publisher (từng loại event, burst 200, lỗi giả lập); chụp bằng chứng; dọn dẹp tài nguyên | 3.0 | SNS, SQS, DynamoDB, Lambda, CloudShell, CloudWatch | `evidence/week-2/` ảnh 01–12 | Message vào DLQ mất khoảng 5 phút do visibility timeout × số lần nhận; số bản ghi quét từ bảng gồm cả bản ghi test trước |
-| 17/12/2026 | Sắp xếp và đẩy ảnh bằng chứng, code và tài liệu lên GitHub | 3.0 | GitHub | Repo, thư mục `evidence/week-2/` | Hai file ảnh bị lỗi chính tả tên, dùng đúng tên hiện có trong link |
+| 16/12/2026 | Chuẩn bị CloudShell; chốt schema và Filter Policy; tạo SNS topic, DLQ, 3 SQS queue, subscription; test lọc; tạo DynamoDB; tạo 3 Lambda, trigger SQS, Reserved concurrency 3; chạy script publisher (từng loại event, burst 200, lỗi giả lập); chụp bằng chứng; dọn dẹp tài nguyên | 4.0 | SNS, SQS, DynamoDB, Lambda, CloudShell, CloudWatch | `evidence/week-2/` ảnh 01–12 | Message vào DLQ mất khoảng 5 phút do visibility timeout × số lần nhận; số bản ghi quét từ bảng gồm cả bản ghi test trước |
+| 17/12/2026 | Sắp xếp và đẩy ảnh bằng chứng, code và tài liệu lên GitHub | 2.0 | GitHub | Repo, thư mục `evidence/week-2/` | Hai file ảnh bị lỗi chính tả tên, dùng đúng tên hiện có trong link |
 | 18/12/2026 | Đối chiếu số liệu với ảnh, viết báo cáo tuần 2 | 2.0 | — | Báo cáo này | — |
 | **Tổng** | | **8.0** | | | **Đạt tối thiểu 8.0 giờ/tuần** |
 
