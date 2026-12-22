@@ -1,0 +1,656 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Fan-out architecture with Amazon SNS, 3 Amazon SQS queues (with Filter Policies),
+  shared DLQ, 3 AWS Lambda consumers (using LabRole, ReservedConcurrency=3 each),
+  DynamoDB logging table, CloudWatch DLQ Alarm + SNS email alert, and CloudWatch Dashboard.
+
+Parameters:
+  ProjectTag:
+    Type: String
+    Default: FanOut-SNS-SQS
+    Description: Project tag applied to all supported resources
+  OwnerTag:
+    Type: String
+    Default: "24110262"
+    Description: Owner tag (Student ID) applied to all supported resources
+  AlertEmail:
+    Type: String
+    Description: Email address to receive DLQ alarm notifications (must confirm after deploy)
+  EnableSnsEncryption:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Enable SSE on order-events SNS topic with AWS managed key alias/aws/sns
+  InventoryFilterEvents:
+    Type: CommaDelimitedList
+    Default: "order_created,order_cancelled"
+    Description: Comma-separated eventType values routed to inventory queue
+  PaymentFilterEvents:
+    Type: CommaDelimitedList
+    Default: "order_created,order_paid"
+    Description: Comma-separated eventType values routed to payment queue
+  EmailFilterEvents:
+    Type: CommaDelimitedList
+    Default: "order_created,order_paid,order_cancelled,order_shipped"
+    Description: Comma-separated eventType values routed to email queue
+
+Conditions:
+  UseSnsEncryption: !Equals [!Ref EnableSnsEncryption, "true"]
+
+Resources:
+  # 1. SNS Topics (Main Fan-out Topic + DLQ Alert Topic)
+  OrderEventsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: order-events
+      KmsMasterKeyId: !If [UseSnsEncryption, "alias/aws/sns", !Ref "AWS::NoValue"]
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  DlqAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: dlq-alert
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  DlqAlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref DlqAlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # 2. SQS Queues (Shared DLQ + 3 Consumer Queues)
+  OrderDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: order-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  InventoryQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: inventory
+      VisibilityTimeout: 60
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderDLQ.Arn
+        maxReceiveCount: 5
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  PaymentQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: payment
+      VisibilityTimeout: 60
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderDLQ.Arn
+        maxReceiveCount: 5
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  EmailQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: email
+      VisibilityTimeout: 60
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderDLQ.Arn
+        maxReceiveCount: 5
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  # 3. SQS Queue Policies (Only allow order-events SNS Topic via aws:SourceArn)
+  InventoryQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref InventoryQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowOrderEventsTopicSendMessage
+            Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt InventoryQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref OrderEventsTopic
+
+  PaymentQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref PaymentQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowOrderEventsTopicSendMessage
+            Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt PaymentQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref OrderEventsTopic
+
+  EmailQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref EmailQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowOrderEventsTopicSendMessage
+            Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt EmailQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref OrderEventsTopic
+
+  # 4. SNS Subscriptions (RawMessageDelivery + Parameterized FilterPolicy)
+  InventorySubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: InventoryQueuePolicy
+    Properties:
+      TopicArn: !Ref OrderEventsTopic
+      Protocol: sqs
+      Endpoint: !GetAtt InventoryQueue.Arn
+      RawMessageDelivery: true
+      FilterPolicyScope: MessageAttributes
+      FilterPolicy:
+        eventType: !Ref InventoryFilterEvents
+
+  PaymentSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: PaymentQueuePolicy
+    Properties:
+      TopicArn: !Ref OrderEventsTopic
+      Protocol: sqs
+      Endpoint: !GetAtt PaymentQueue.Arn
+      RawMessageDelivery: true
+      FilterPolicyScope: MessageAttributes
+      FilterPolicy:
+        eventType: !Ref PaymentFilterEvents
+
+  EmailSubscription:
+    Type: AWS::SNS::Subscription
+    DependsOn: EmailQueuePolicy
+    Properties:
+      TopicArn: !Ref OrderEventsTopic
+      Protocol: sqs
+      Endpoint: !GetAtt EmailQueue.Arn
+      RawMessageDelivery: true
+      FilterPolicyScope: MessageAttributes
+      FilterPolicy:
+        eventType: !Ref EmailFilterEvents
+
+  # 5. DynamoDB Table (On-Demand, SSE enabled)
+  OrderProcessingLogsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: order-processing-logs
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+        - AttributeName: consumer
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+        - AttributeName: consumer
+          KeyType: RANGE
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  # 6. Lambda Consumers (LabRole, ReservedConcurrency=3 each -> Total 9 <= 10)
+  ConsumerInventoryFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: consumer-inventory
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LabRole"
+      Timeout: 10
+      MemorySize: 128
+      ReservedConcurrentExecutions: 3
+      Environment:
+        Variables:
+          CONSUMER: inventory
+          TABLE_NAME: !Ref OrderProcessingLogsTable
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+      Code:
+        ZipFile: |
+          import json, logging, os, time
+          from datetime import datetime, timezone
+          import boto3
+          from botocore.exceptions import ClientError
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+          CONSUMER = os.environ["CONSUMER"]
+          table = boto3.resource("dynamodb").Table(os.environ.get("TABLE_NAME", "order-processing-logs"))
+
+          def handle(evt):
+              if CONSUMER == "inventory":
+                  return "Deduct stock: " + ", ".join(f"{i.get('sku')} x {i.get('quantity')}" for i in evt.get("items", []))
+              if CONSUMER == "payment":
+                  return f"Process payment: amount={evt.get('amount')}"
+              return f"Send email to {evt.get('customerEmail')} about {evt.get('eventType')}"
+
+          def process_record(rec):
+              evt = json.loads(rec["body"])
+              eid = evt["eventId"]
+              attrs = rec.get("attributes", {})
+              rc = attrs.get("ApproximateReceiveCount", "1")
+              if CONSUMER == "payment" and evt.get("simulateFailure") is True:
+                  raise RuntimeError(f"Simulated failure eventId={eid} receiveCount={rc}")
+              res = handle(evt)
+              now_ms = int(time.time() * 1000)
+              sent_ts = int(attrs.get("SentTimestamp", now_ms))
+              lag_ms = max(0, now_ms - sent_ts)
+              logger.info("[%s] eventId=%s orderId=%s lagMs=%d -> %s", CONSUMER, eid, evt.get("orderId"), lag_ms, res)
+              try:
+                  table.put_item(
+                      Item={
+                          "eventId": eid,
+                          "consumer": CONSUMER,
+                          "orderId": evt.get("orderId"),
+                          "eventType": evt.get("eventType"),
+                          "status": "PROCESSED",
+                          "processedAt": datetime.now(timezone.utc).isoformat(),
+                          "sentTimestamp": sent_ts,
+                          "lagMs": lag_ms,
+                          "messageId": rec["messageId"],
+                          "result": res,
+                      },
+                      ConditionExpression="attribute_not_exists(eventId)",
+                  )
+              except ClientError as e:
+                  if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                      logger.info("[%s] duplicate eventId=%s ignored", CONSUMER, eid)
+                  else:
+                      raise
+
+          def lambda_handler(event, context):
+              failures = []
+              for rec in event["Records"]:
+                  try:
+                      process_record(rec)
+                  except Exception as e:
+                      rc = rec.get("attributes", {}).get("ApproximateReceiveCount", "?")
+                      logger.error("[%s] failed messageId=%s receiveCount=%s: %s", CONSUMER, rec["messageId"], rc, e)
+                      failures.append({"itemIdentifier": rec["messageId"]})
+              return {"batchItemFailures": failures}
+
+  ConsumerPaymentFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: consumer-payment
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LabRole"
+      Timeout: 10
+      MemorySize: 128
+      ReservedConcurrentExecutions: 3
+      Environment:
+        Variables:
+          CONSUMER: payment
+          TABLE_NAME: !Ref OrderProcessingLogsTable
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+      Code:
+        ZipFile: |
+          import json, logging, os, time
+          from datetime import datetime, timezone
+          import boto3
+          from botocore.exceptions import ClientError
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+          CONSUMER = os.environ["CONSUMER"]
+          table = boto3.resource("dynamodb").Table(os.environ.get("TABLE_NAME", "order-processing-logs"))
+
+          def handle(evt):
+              if CONSUMER == "inventory":
+                  return "Deduct stock: " + ", ".join(f"{i.get('sku')} x {i.get('quantity')}" for i in evt.get("items", []))
+              if CONSUMER == "payment":
+                  return f"Process payment: amount={evt.get('amount')}"
+              return f"Send email to {evt.get('customerEmail')} about {evt.get('eventType')}"
+
+          def process_record(rec):
+              evt = json.loads(rec["body"])
+              eid = evt["eventId"]
+              attrs = rec.get("attributes", {})
+              rc = attrs.get("ApproximateReceiveCount", "1")
+              if CONSUMER == "payment" and evt.get("simulateFailure") is True:
+                  raise RuntimeError(f"Simulated failure eventId={eid} receiveCount={rc}")
+              res = handle(evt)
+              now_ms = int(time.time() * 1000)
+              sent_ts = int(attrs.get("SentTimestamp", now_ms))
+              lag_ms = max(0, now_ms - sent_ts)
+              logger.info("[%s] eventId=%s orderId=%s lagMs=%d -> %s", CONSUMER, eid, evt.get("orderId"), lag_ms, res)
+              try:
+                  table.put_item(
+                      Item={
+                          "eventId": eid,
+                          "consumer": CONSUMER,
+                          "orderId": evt.get("orderId"),
+                          "eventType": evt.get("eventType"),
+                          "status": "PROCESSED",
+                          "processedAt": datetime.now(timezone.utc).isoformat(),
+                          "sentTimestamp": sent_ts,
+                          "lagMs": lag_ms,
+                          "messageId": rec["messageId"],
+                          "result": res,
+                      },
+                      ConditionExpression="attribute_not_exists(eventId)",
+                  )
+              except ClientError as e:
+                  if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                      logger.info("[%s] duplicate eventId=%s ignored", CONSUMER, eid)
+                  else:
+                      raise
+
+          def lambda_handler(event, context):
+              failures = []
+              for rec in event["Records"]:
+                  try:
+                      process_record(rec)
+                  except Exception as e:
+                      rc = rec.get("attributes", {}).get("ApproximateReceiveCount", "?")
+                      logger.error("[%s] failed messageId=%s receiveCount=%s: %s", CONSUMER, rec["messageId"], rc, e)
+                      failures.append({"itemIdentifier": rec["messageId"]})
+              return {"batchItemFailures": failures}
+
+  ConsumerEmailFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: consumer-email
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LabRole"
+      Timeout: 10
+      MemorySize: 128
+      ReservedConcurrentExecutions: 3
+      Environment:
+        Variables:
+          CONSUMER: email
+          TABLE_NAME: !Ref OrderProcessingLogsTable
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+      Code:
+        ZipFile: |
+          import json, logging, os, time
+          from datetime import datetime, timezone
+          import boto3
+          from botocore.exceptions import ClientError
+
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+          CONSUMER = os.environ["CONSUMER"]
+          table = boto3.resource("dynamodb").Table(os.environ.get("TABLE_NAME", "order-processing-logs"))
+
+          def handle(evt):
+              if CONSUMER == "inventory":
+                  return "Deduct stock: " + ", ".join(f"{i.get('sku')} x {i.get('quantity')}" for i in evt.get("items", []))
+              if CONSUMER == "payment":
+                  return f"Process payment: amount={evt.get('amount')}"
+              return f"Send email to {evt.get('customerEmail')} about {evt.get('eventType')}"
+
+          def process_record(rec):
+              evt = json.loads(rec["body"])
+              eid = evt["eventId"]
+              attrs = rec.get("attributes", {})
+              rc = attrs.get("ApproximateReceiveCount", "1")
+              if CONSUMER == "payment" and evt.get("simulateFailure") is True:
+                  raise RuntimeError(f"Simulated failure eventId={eid} receiveCount={rc}")
+              res = handle(evt)
+              now_ms = int(time.time() * 1000)
+              sent_ts = int(attrs.get("SentTimestamp", now_ms))
+              lag_ms = max(0, now_ms - sent_ts)
+              logger.info("[%s] eventId=%s orderId=%s lagMs=%d -> %s", CONSUMER, eid, evt.get("orderId"), lag_ms, res)
+              try:
+                  table.put_item(
+                      Item={
+                          "eventId": eid,
+                          "consumer": CONSUMER,
+                          "orderId": evt.get("orderId"),
+                          "eventType": evt.get("eventType"),
+                          "status": "PROCESSED",
+                          "processedAt": datetime.now(timezone.utc).isoformat(),
+                          "sentTimestamp": sent_ts,
+                          "lagMs": lag_ms,
+                          "messageId": rec["messageId"],
+                          "result": res,
+                      },
+                      ConditionExpression="attribute_not_exists(eventId)",
+                  )
+              except ClientError as e:
+                  if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                      logger.info("[%s] duplicate eventId=%s ignored", CONSUMER, eid)
+                  else:
+                      raise
+
+          def lambda_handler(event, context):
+              failures = []
+              for rec in event["Records"]:
+                  try:
+                      process_record(rec)
+                  except Exception as e:
+                      rc = rec.get("attributes", {}).get("ApproximateReceiveCount", "?")
+                      logger.error("[%s] failed messageId=%s receiveCount=%s: %s", CONSUMER, rec["messageId"], rc, e)
+                      failures.append({"itemIdentifier": rec["messageId"]})
+              return {"batchItemFailures": failures}
+
+  # 7. SQS -> Lambda Event Source Mappings (Partial Batch Failure)
+  InventoryEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt InventoryQueue.Arn
+      FunctionName: !Ref ConsumerInventoryFunction
+      BatchSize: 10
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+
+  PaymentEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt PaymentQueue.Arn
+      FunctionName: !Ref ConsumerPaymentFunction
+      BatchSize: 10
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+
+  EmailEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt EmailQueue.Arn
+      FunctionName: !Ref ConsumerEmailFunction
+      BatchSize: 10
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+
+  # 8. CloudWatch Alarm on DLQ + CloudWatch Dashboard
+  OrderDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: order-dlq-alarm
+      AlarmDescription: Alert when any message lands in order-dlq
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt OrderDLQ.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref DlqAlertTopic
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  FanOutDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: order-fanout-dashboard
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "SNS Publish & Delivery (order-events)",
+                "region": "${AWS::Region}",
+                "period": 60,
+                "stat": "Sum",
+                "metrics": [
+                  ["AWS/SNS", "NumberOfMessagesPublished", "TopicName", "order-events"],
+                  [".", "NumberOfNotificationsDelivered", ".", "."],
+                  [".", "NumberOfNotificationsFailed", ".", "."]
+                ]
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "SQS Messages Sent & DLQ Depth",
+                "region": "${AWS::Region}",
+                "period": 60,
+                "stat": "Sum",
+                "metrics": [
+                  ["AWS/SQS", "NumberOfMessagesSent", "QueueName", "inventory"],
+                  [".", ".", ".", "payment"],
+                  [".", ".", ".", "email"],
+                  ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "order-dlq", {"stat": "Maximum"}]
+                ]
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 6, "width": 12, "height": 6,
+              "properties": {
+                "title": "SQS Per-Consumer Lag (ApproximateAgeOfOldestMessage)",
+                "region": "${AWS::Region}",
+                "period": 60,
+                "stat": "Maximum",
+                "metrics": [
+                  ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "inventory"],
+                  [".", ".", ".", "payment"],
+                  [".", ".", ".", "email"]
+                ]
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 6, "width": 12, "height": 6,
+              "properties": {
+                "title": "Lambda ConcurrentExecutions & Throttles",
+                "region": "${AWS::Region}",
+                "period": 60,
+                "metrics": [
+                  ["AWS/Lambda", "ConcurrentExecutions", "FunctionName", "consumer-inventory", {"stat": "Maximum"}],
+                  [".", ".", ".", "consumer-payment", {"stat": "Maximum"}],
+                  [".", ".", ".", "consumer-email", {"stat": "Maximum"}],
+                  [".", "Throttles", ".", "consumer-inventory", {"stat": "Sum"}],
+                  [".", ".", ".", "consumer-payment", {"stat": "Sum"}],
+                  [".", ".", ".", "consumer-email", {"stat": "Sum"}]
+                ]
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 12, "width": 24, "height": 6,
+              "properties": {
+                "title": "Lambda Invocations, Errors & Average Duration",
+                "region": "${AWS::Region}",
+                "period": 60,
+                "metrics": [
+                  ["AWS/Lambda", "Invocations", "FunctionName", "consumer-inventory", {"stat": "Sum"}],
+                  [".", ".", ".", "consumer-payment", {"stat": "Sum"}],
+                  [".", ".", ".", "consumer-email", {"stat": "Sum"}],
+                  [".", "Errors", ".", "consumer-payment", {"stat": "Sum"}],
+                  [".", "Duration", ".", "consumer-inventory", {"stat": "Average", "yAxis": "right"}],
+                  [".", ".", ".", "consumer-payment", {"stat": "Average", "yAxis": "right"}],
+                  [".", ".", ".", "consumer-email", {"stat": "Average", "yAxis": "right"}]
+                ]
+              }
+            }
+          ]
+        }
+
+Outputs:
+  OrderEventsTopicArn:
+    Description: ARN of the main SNS order-events topic
+    Value: !Ref OrderEventsTopic
+  DlqAlertTopicArn:
+    Description: ARN of the DLQ alert SNS topic
+    Value: !Ref DlqAlertTopic
+  OrderDLQUrl:
+    Description: URL of the shared Dead-Letter Queue
+    Value: !Ref OrderDLQ
+  DynamoDBTableName:
+    Description: Name of the DynamoDB processing logs table
+    Value: !Ref OrderProcessingLogsTable
+  LabRoleUsed:
+    Description: Existing LabRole ARN referenced by all 3 Lambda functions
+    Value: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/LabRole"
+  DashboardName:
+    Description: CloudWatch Dashboard name
+    Value: !Ref FanOutDashboard
