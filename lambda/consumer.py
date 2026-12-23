@@ -2,10 +2,12 @@
 
 Mỗi function chỉ khác nhau ở biến môi trường CONSUMER.
 Luồng: SQS -> (Event Source Mapping) -> lambda_handler -> ghi kết quả vào DynamoDB.
+bổ sung sentTimestamp (mốc SQS gắn), lagMs và log ApproximateReceiveCount khi lỗi.
 """
 import json
 import logging
 import os
+import time
 from datetime import datetime, timezone
 
 import boto3
@@ -21,7 +23,7 @@ TABLE_NAME = os.environ.get("TABLE_NAME", "order-processing-logs")
 table = boto3.resource("dynamodb").Table(TABLE_NAME)
 
 
-# --- Nghiệp vụ mô phỏng của từng consumer (có thể thay bằng nghiệp vụ thật sau này) ---
+# --- Nghiệp vụ mô phỏng của từng consumer ---
 def handle_inventory(evt):
     parts = [f"{i.get('sku')} x {i.get('quantity')}" for i in evt.get("items", [])]
     return "Deduct stock: " + ", ".join(parts)
@@ -49,13 +51,22 @@ def process_record(record):
     """Xử lý 1 message SQS; ném exception nếu thất bại."""
     evt = json.loads(record["body"])  # raw message delivery: body chính là JSON của event
     event_id = evt["eventId"]
+    attrs = record.get("attributes", {})
+    receive_count = attrs.get("ApproximateReceiveCount", "1")
 
     # Giả lập lỗi để test retry/DLQ: chỉ consumer payment, khi event có simulateFailure = true
     if CONSUMER == "payment" and evt.get("simulateFailure") is True:
-        raise RuntimeError(f"Simulated failure for event {event_id}")
+        raise RuntimeError(f"Simulated failure eventId={event_id} receiveCount={receive_count}")
 
     result = HANDLERS[CONSUMER](evt)
-    logger.info("[%s] eventId=%s orderId=%s -> %s", CONSUMER, event_id, evt.get("orderId"), result)
+    now_ms = int(time.time() * 1000)
+    sent_ts = int(attrs.get("SentTimestamp", now_ms))
+    lag_ms = max(0, now_ms - sent_ts)
+
+    logger.info(
+        "[%s] eventId=%s orderId=%s lagMs=%d -> %s",
+        CONSUMER, event_id, evt.get("orderId"), lag_ms, result,
+    )
 
     try:
         table.put_item(
@@ -66,6 +77,8 @@ def process_record(record):
                 "eventType": evt.get("eventType"),
                 "status": "PROCESSED",
                 "processedAt": datetime.now(timezone.utc).isoformat(),
+                "sentTimestamp": sent_ts,
+                "lagMs": lag_ms,
                 "messageId": record["messageId"],
                 "result": result,
             },
@@ -86,6 +99,7 @@ def lambda_handler(event, context):
         try:
             process_record(record)
         except Exception as e:  # noqa: BLE001
-            logger.error("[%s] failed messageId=%s: %s", CONSUMER, record["messageId"], e)
+            rc = record.get("attributes", {}).get("ApproximateReceiveCount", "?")
+            logger.error("[%s] failed messageId=%s receiveCount=%s: %s", CONSUMER, record["messageId"], rc, e)
             failures.append({"itemIdentifier": record["messageId"]})
     return {"batchItemFailures": failures}
