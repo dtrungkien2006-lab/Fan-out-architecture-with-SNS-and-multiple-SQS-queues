@@ -4,7 +4,6 @@
 - **MSSV:** 24110262
 - **Đề tài:** Fan-out architecture with SNS and multiple SQS queues (AWS Learner Lab - `us-east-1`)
 - **Link repo GitHub:** https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues
-- **Commit mới nhất tuần 3:** `<ĐIỀN_HASH_COMMIT_SAU_KHI_PUSH>`
 - **Tổng số giờ tuần 3:** 9.5 giờ *(bạn điều chỉnh lại giờ thực tế theo từng ngày nếu cần)*
 
 ---
