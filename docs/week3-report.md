@@ -4,7 +4,7 @@
 - **MSSV:** 24110262
 - **Đề tài:** Fan-out architecture with SNS and multiple SQS queues (AWS Learner Lab - `us-east-1`)
 - **Link repo GitHub:** https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues
-- **Tổng số giờ tuần 3:** 9.5 giờ *(bạn điều chỉnh lại giờ thực tế theo từng ngày nếu cần)*
+- **Tổng số giờ tuần 3:** 8.5 giờ (22/12: 4.5 giờ; 23/12: 4.0 giờ)
 
 ---
 
@@ -12,7 +12,7 @@
 
 | Công cụ AI | Phần được hỗ trợ | Mức độ hỗ trợ & phần sinh viên tự làm |
 | :--- | :--- | :--- |
-| Gemini | Soạn khung template CloudFormation (`infra/fanout-stack.yaml`), nâng cấp `scripts/publisher.py` (`--workers`), viết `scripts/verify_burst.py`, rà soát cú pháp YAML/Python và hỗ trợ biên tập tài liệu (`docs/retry-dlq-analysis.md`, `README.md`, bản nháp báo cáo). | Sinh viên tự chốt các lựa chọn kiến trúc (KMS SNS, `CommaDelimitedList` cho Filter Policy, tính `lagMs` từ `SentTimestamp`), tự thao tác deploy/debug trên AWS Learner Lab (`us-east-1`), tự xác nhận email, chạy toàn bộ kịch bản kiểm thử (lọc 5 event, lỗi giả lập DLQ, burst 2.000 event), chụp và kiểm tra 31 ảnh minh chứng, dọn dẹp tài nguyên và hiểu rõ toàn bộ cấu hình để giải trình vấn đáp. |
+| Gemini | Soạn khung template CloudFormation (`infra/fanout-stack.yaml`), update `scripts/publisher.py` (`--workers`), viết `scripts/verify_burst.py`, rà soát cú pháp YAML/Python và hỗ trợ biên tập tài liệu (`docs/retry-dlq-analysis.md`, `README.md`, bản nháp báo cáo). | Sinh viên tự chốt các lựa chọn kiến trúc (KMS SNS, `CommaDelimitedList` cho Filter Policy, tính `lagMs` từ `SentTimestamp`), tự thao tác deploy/debug trên AWS Learner Lab (`us-east-1`), tự xác nhận email, chạy toàn bộ kịch bản kiểm thử (lọc 5 event, lỗi giả lập DLQ, burst 2.000 event), chụp và kiểm tra 31 ảnh minh chứng, dọn dẹp tài nguyên và hoàn thiện báo cáo. |
 
 ---
 
@@ -29,7 +29,7 @@
 
 Hoàn thành đầy đủ **6 mục đã cam kết** với GVHD và **4 yêu cầu nâng cao** của đề bài:
 
-1. **Đóng gói hạ tầng bằng 1 template CloudFormation duy nhất (`infra/fanout-stack.yaml`):** Gồm 20 tài nguyên (SNS `order-events`, SNS `dlq-alert` + email subscription, 3 SQS queues + `order-dlq`, 3 Queue Policies theo `aws:SourceArn`, 3 Subscriptions bật `RawMessageDelivery` với tham số Filter Policy kiểu `CommaDelimitedList`, DynamoDB `order-processing-logs`, 3 Lambda tham chiếu `LabRole` có `ReservedConcurrentExecutions = 3`, 3 Event Source Mappings bật `ReportBatchItemFailures`, CloudWatch Alarm `order-dlq-alarm`, CloudWatch Dashboard `order-fanout-dashboard`), không tạo bất kỳ `AWS::IAM::Role` nào.
+1. **Đóng gói hạ tầng bằng 1 template CloudFormation duy nhất (`infra/fanout-stack.yaml`):** Gồm 22 tài nguyên (SNS `order-events`, SNS `dlq-alert` + email subscription, 3 SQS queues + `order-dlq`, 3 Queue Policies theo `aws:SourceArn`, 3 Subscriptions bật `RawMessageDelivery` với tham số Filter Policy kiểu `CommaDelimitedList`, DynamoDB `order-processing-logs`, 3 Lambda tham chiếu `LabRole` có `ReservedConcurrentExecutions = 3`, 3 Event Source Mappings bật `ReportBatchItemFailures`, CloudWatch Alarm `order-dlq-alarm`, CloudWatch Dashboard `order-fanout-dashboard`), không tạo bất kỳ `AWS::IAM::Role` nào.
 2. **Bổ sung đầy đủ bằng chứng còn thiếu từ tuần 2:** Đã chụp tab **Permissions** (hiển thị `LabRole`) và **Reserved concurrency = 3** của **cả 3 Lambda** (`consumer-inventory`, `consumer-payment`, `consumer-email`), đồng thời đổi tên 2 file ảnh bị lỗi chính tả của tuần 2 (`02_sns_filter_policy_inventory.png` và `10_cloudwatch_lambda_inventory_logs.png`).
 3. **Cảnh báo DLQ qua CloudWatch Alarm & SNS Email:** Kiểm thử lỗi giả lập (`--simulate-failure`), xác nhận message vào `order-dlq`, alarm `order-dlq-alarm` chuyển `OK -> ALARM` và nhận được email cảnh báo từ `dlq-alert`.
 4. **Burst Test 2.000 events (4.569 bản ghi fan-out):** Nâng cấp `consumer.py` (lưu `sentTimestamp`, `lagMs`, log `ApproximateReceiveCount`), `publisher.py` (`--workers 5`), viết `scripts/verify_burst.py` đo trước/sau; đạt **0% message loss**, thu thập đầy đủ throughput, per-consumer lag và metrics CloudWatch (`ConcurrentExecutions`, `Throttles`, `Invocations`, `Duration`, `ApproximateAgeOfOldestMessage`).
@@ -122,10 +122,10 @@ Thực hiện trên stack mới dựng sạch ngày 23/12/2026:
 
 | Ngày | Đầu việc đã thực hiện | Số giờ | Dịch vụ / Tài nguyên AWS | Minh chứng | Vấn đề & Khắc phục |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| 22/12/2026 | Viết `infra/fanout-stack.yaml` (20 tài nguyên, không IAM Role, tham số Filter Policy); deploy CloudFormation, xử lý lỗi Event Source Mapping sót từ tuần 2; chụp bằng chứng Stack, Lambda Permissions/Concurrency (3 hàm), Bảo mật (Queue Policy, KMS, SSE); chạy test lọc 5 event và test `--simulate-failure` kích hoạt DLQ + Alarm + Email; thu log 5 lần retry; xóa stack | 4.5 | CloudFormation, SNS, SQS, Lambda, DynamoDB, CloudWatch, CloudShell | Commit `13ac72e`, `evidence/week-3/` ảnh `01a`–`14` | Sót Event Source Mapping tuần 2 gây lỗi 409 $\rightarrow$ xóa mapping cũ bằng CLI rồi deploy lại thành công |
-| 23/12/2026 | Nâng cấp `lambda/consumer.py`, `scripts/publisher.py` (`--workers 5`), tạo `scripts/verify_burst.py`; dựng lại stack bằng 1 lệnh; chạy Burst Test 2.000 events đo trước/sau (4.569/4.569, 0% loss); chụp Dashboard & truy xuất CloudWatch Metrics CLI; xóa stack (`DELETE_COMPLETE`), chụp ngân sách `$0 / $50` và đẩy 31 ảnh bằng chứng lên GitHub | 3.0 | CloudFormation, SNS, SQS, Lambda, DynamoDB, CloudWatch, Learner Lab | Commit `41d55d4`, `57221b7`, `evidence/week-3/` ảnh `15`–`19` | `Throttles` tăng (71–116) khi chạm trần concurrency 3/hàm nhưng SQS đệm tốt, 0 lỗi & 0 mất message |
-| 24/12/2026 | Viết tài liệu phân tích `docs/retry-dlq-analysis.md` (bảng retry 60s & Multi-AZ), hoàn thiện `README.md`, rà soát bảo mật repo, tổng hợp báo cáo `docs/week3-report.md` và nộp bài | 2.0 | GitHub | `docs/retry-dlq-analysis.md`, `README.md`, `docs/week3-report.md` | — |
-| **Tổng** | | **9.5** | | | **Đạt tối thiểu 8.0 giờ/tuần** |
+| 22/12/2026 (Tối) | Viết `infra/fanout-stack.yaml` (22 tài nguyên, không tạo IAM Role, tham số Filter Policy); deploy CloudFormation, xử lý lỗi Event Source Mapping sót từ tuần 2; chụp bằng chứng Stack, Lambda Permissions/Concurrency (cả 3 hàm), Bảo mật (Queue Policy, KMS, SSE); chạy test lọc 5 event và test `--simulate-failure` kích hoạt DLQ + Alarm + Email; thu log 5 lần retry; xóa stack | 4.5 | CloudFormation, SNS, SQS, Lambda, DynamoDB, CloudWatch, CloudShell | Commit `13ac72e`, `evidence/week-3/` ảnh `01a`–`14` | Sót Event Source Mapping tuần 2 gây lỗi 409 -> xóa mapping cũ bằng CLI rồi deploy lại thành công |
+| 23/12/2026 (Sáng) | Cập nhật `lambda/consumer.py`, `scripts/publisher.py` (`--workers 5`), tạo `scripts/verify_burst.py`; dựng lại stack bằng 1 lệnh; chạy Burst Test 2.000 events đo trước/sau (4.569/4.569, 0% loss); chụp Dashboard & truy xuất CloudWatch Metrics CLI; xóa stack (`DELETE_COMPLETE`), chụp ngân sách `$0 / $50` và đẩy 31 ảnh bằng chứng lên GitHub | 2.0 | CloudFormation, SNS, SQS, Lambda, DynamoDB, CloudWatch, Learner Lab | Commit `41d55d4`, `57221b7`, `evidence/week-3/` ảnh `15`–`19` | `Throttles` tăng (71–116) khi chạm trần concurrency 3/hàm nhưng SQS đệm tốt, 0 lỗi & 0 mất message |
+| 23/12/2026 (Sáng) | Viết tài liệu phân tích `docs/retry-dlq-analysis.md` (bảng retry 60s & Multi-AZ), hoàn thiện `README.md`, rà soát bảo mật repo, tổng hợp báo cáo `docs/week3-report.md` và nộp bài | 2.0 | GitHub | `docs/retry-dlq-analysis.md`, `README.md`, `docs/week3-report.md` | Rà soát không lộ credential và không hardcode email thật trong repo |
+| **Tổng** | | **8.5** | | | **Đạt tối thiểu 8.0 giờ/tuần** |
 
 ---
 
