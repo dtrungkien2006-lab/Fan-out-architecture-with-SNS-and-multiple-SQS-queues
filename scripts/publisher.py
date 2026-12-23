@@ -3,6 +3,7 @@
 Ví dụ (chạy trong AWS CloudShell, region us-east-1):
     python3 scripts/publisher.py --count 1 --type order_created
     python3 scripts/publisher.py --count 200 --type mix
+    python3 scripts/publisher.py --count 2000 --type mix --workers 5
     python3 scripts/publisher.py --count 1 --type order_paid --simulate-failure
 """
 import argparse
@@ -13,16 +14,18 @@ import random
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 import boto3
+from botocore.config import Config
 
 TOPIC_NAME = "order-events"
 REGION = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
 BATCH_SIZE = 10      # SNS publish_batch nhận tối đa 10 message mỗi lần gọi
 MAX_RETRIES = 3      # số lần thử lại cho các message gửi lỗi
 
-# Các loại event và queue kỳ vọng nhận (theo bảng Filter Policy đã chốt)
+# Các loại event và queue kỳ vọng nhận 
 ROUTES = {
     "order_created": ["inventory", "payment", "email"],
     "order_paid": ["payment", "email"],
@@ -55,7 +58,7 @@ def find_topic_arn(sns, topic_arn_arg):
 
 
 def make_event(event_type, simulate_failure):
-    """Tạo 1 order event theo schema đã chốt."""
+    """Tạo 1 order event theo schema."""
     event = {
         "eventId": str(uuid.uuid4()),
         "orderId": f"ORD{random.randint(1000, 9999)}",
@@ -103,13 +106,21 @@ def main():
                         help="eventType cần gửi, hoặc 'mix' để trộn theo tỉ lệ mặc định")
     parser.add_argument("--simulate-failure", action="store_true",
                         help="gắn simulateFailure=true vào event (consumer payment sẽ cố tình lỗi)")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="số luồng gửi song song (mặc định 1; tăng lên 5 khi burst lớn)")
     parser.add_argument("--topic-arn", help="ARN của topic (mặc định tự tìm theo tên order-events)")
     parser.add_argument("--log", help="đường dẫn file CSV ghi các event đã gửi")
     args = parser.parse_args()
     if args.count < 1:
         sys.exit("--count phải >= 1")
+    if args.workers < 1:
+        sys.exit("--workers phải >= 1")
 
-    sns = boto3.client("sns", region_name=REGION)
+    sns = boto3.client(
+        "sns",
+        region_name=REGION,
+        config=Config(max_pool_connections=max(10, args.workers * 2)),
+    )
     topic_arn = find_topic_arn(sns, args.topic_arn)
 
     # Sinh danh sách event
@@ -121,15 +132,30 @@ def main():
     entries_by_id = {str(i): to_entry(i, e) for i, e in enumerate(events)}
     events_by_id = {str(i): e for i, e in enumerate(events)}
 
-    # Gửi theo từng nhóm 10 message
+    # Chia thành các batch tối đa 10 message
+    ids = list(entries_by_id)
+    chunks = [ids[pos:pos + BATCH_SIZE] for pos in range(0, len(ids), BATCH_SIZE)]
+
     start = time.perf_counter()
     published, failed_total = [], 0
-    ids = list(entries_by_id)
-    for pos in range(0, len(ids), BATCH_SIZE):
-        chunk_ids = ids[pos:pos + BATCH_SIZE]
-        ok_ids, failed = publish_batch_with_retry(sns, topic_arn, [entries_by_id[i] for i in chunk_ids])
-        published.extend(events_by_id[i] for i in chunk_ids if i in ok_ids)
-        failed_total += failed
+
+    if args.workers == 1:
+        for chunk_ids in chunks:
+            ok_ids, failed = publish_batch_with_retry(sns, topic_arn, [entries_by_id[i] for i in chunk_ids])
+            published.extend(events_by_id[i] for i in chunk_ids if i in ok_ids)
+            failed_total += failed
+    else:
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            futures = {
+                pool.submit(publish_batch_with_retry, sns, topic_arn, [entries_by_id[i] for i in chunk_ids]): chunk_ids
+                for chunk_ids in chunks
+            }
+            for fut in as_completed(futures):
+                chunk_ids = futures[fut]
+                ok_ids, failed = fut.result()
+                published.extend(events_by_id[i] for i in chunk_ids if i in ok_ids)
+                failed_total += failed
+
     elapsed = time.perf_counter() - start
 
     # Ghi log các event đã gửi thành công (để đối chiếu với DynamoDB sau burst test)
@@ -147,7 +173,7 @@ def main():
             expected[q] += 1
 
     print(f"Topic: {topic_arn}")
-    print(f"Đã gửi thành công: {len(published)}/{args.count} event (lỗi cuối cùng: {failed_total})")
+    print(f"Đã gửi thành công: {len(published)}/{args.count} event (workers={args.workers}, lỗi cuối cùng: {failed_total})")
     print(f"Thời gian: {elapsed:.2f} giây, tốc độ: {len(published) / elapsed:.1f} message/giây")
     print("Số bản ghi kỳ vọng trong DynamoDB:")
     for q in QUEUES:
