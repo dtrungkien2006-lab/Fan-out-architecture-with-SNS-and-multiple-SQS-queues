@@ -38,7 +38,9 @@ Conditions:
   UseSnsEncryption: !Equals [!Ref EnableSnsEncryption, "true"]
 
 Resources:
+  # ============================================================
   # 1. SNS Topics (Main Fan-out Topic + DLQ Alert Topic)
+  # ============================================================
   OrderEventsTopic:
     Type: AWS::SNS::Topic
     Properties:
@@ -67,7 +69,9 @@ Resources:
       Protocol: email
       Endpoint: !Ref AlertEmail
 
+  # ============================================================
   # 2. SQS Queues (Shared DLQ + 3 Consumer Queues)
+  # ============================================================
   OrderDLQ:
     Type: AWS::SQS::Queue
     Properties:
@@ -125,7 +129,9 @@ Resources:
         - Key: Owner
           Value: !Ref OwnerTag
 
+  # ============================================================
   # 3. SQS Queue Policies (Only allow order-events SNS Topic via aws:SourceArn)
+  # ============================================================
   InventoryQueuePolicy:
     Type: AWS::SQS::QueuePolicy
     Properties:
@@ -180,7 +186,9 @@ Resources:
               ArnEquals:
                 aws:SourceArn: !Ref OrderEventsTopic
 
+  # ============================================================
   # 4. SNS Subscriptions (RawMessageDelivery + Parameterized FilterPolicy)
+  # ============================================================
   InventorySubscription:
     Type: AWS::SNS::Subscription
     DependsOn: InventoryQueuePolicy
@@ -217,7 +225,9 @@ Resources:
       FilterPolicy:
         eventType: !Ref EmailFilterEvents
 
+  # ============================================================
   # 5. DynamoDB Table (On-Demand, SSE enabled)
+  # ============================================================
   OrderProcessingLogsTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -241,9 +251,44 @@ Resources:
         - Key: Owner
           Value: !Ref OwnerTag
 
-  # 6. Lambda Consumers (LabRole, ReservedConcurrency=3 each -> Total 9 <= 10)
+  # 6. CloudWatch Log Groups (Retention 7 days — auto-deleted with stack)
+  InventoryLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/consumer-inventory
+      RetentionInDays: 7
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  PaymentLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/consumer-payment
+      RetentionInDays: 7
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  EmailLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/consumer-email
+      RetentionInDays: 7
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectTag
+        - Key: Owner
+          Value: !Ref OwnerTag
+
+  # 7. Lambda Consumers (Use existing LabRole, ReservedConcurrency=3 each -> Total 9 <= 10)
   ConsumerInventoryFunction:
     Type: AWS::Lambda::Function
+    DependsOn: InventoryLogGroup
     Properties:
       FunctionName: consumer-inventory
       Runtime: python3.12
@@ -327,6 +372,7 @@ Resources:
 
   ConsumerPaymentFunction:
     Type: AWS::Lambda::Function
+    DependsOn: PaymentLogGroup
     Properties:
       FunctionName: consumer-payment
       Runtime: python3.12
@@ -410,6 +456,7 @@ Resources:
 
   ConsumerEmailFunction:
     Type: AWS::Lambda::Function
+    DependsOn: EmailLogGroup
     Properties:
       FunctionName: consumer-email
       Runtime: python3.12
@@ -491,7 +538,9 @@ Resources:
                       failures.append({"itemIdentifier": rec["messageId"]})
               return {"batchItemFailures": failures}
 
+  # ============================================================
   # 7. SQS -> Lambda Event Source Mappings (Partial Batch Failure)
+  # ============================================================
   InventoryEventSourceMapping:
     Type: AWS::Lambda::EventSourceMapping
     Properties:
@@ -519,7 +568,9 @@ Resources:
       FunctionResponseTypes:
         - ReportBatchItemFailures
 
+  # ============================================================
   # 8. CloudWatch Alarm on DLQ + CloudWatch Dashboard
+  # ============================================================
   OrderDlqAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
