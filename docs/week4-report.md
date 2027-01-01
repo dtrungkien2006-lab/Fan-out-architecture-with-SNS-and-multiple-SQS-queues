@@ -105,7 +105,7 @@ Hoàn thành các yêu cầu GVHD giao ở cuối tuần 3 và tiêu chí của 
 
 GVHD/GVPB có thể tự kiểm chứng độc lập toàn bộ số liệu trong ~15 phút trên AWS CloudShell (`us-east-1`) theo hướng dẫn chi tiết tại [`README.md` (Mục 3)](https://github.com/dtrungkien2006-lab/Fan-out-architecture-with-SNS-and-multiple-SQS-queues/blob/main/README.md#3-hướng-dẫn-tái-lập--kiểm-chứng-độc-lập-independent-verification-guide):
 1. `git clone` repo và `aws cloudformation deploy --template-file infra/fanout-stack.yaml ...` (truyền `AlertEmail`, bấm Confirm subscription).
-2. Chạy `bash scripts/run_e2e_verify.sh --mode burst --count 2000 --workers 5`, `--mode filter`, `--mode dlq`, `--mode metrics`.
+2. Chạy bash scripts/run_e2e_verify.sh --mode filter, --mode burst --count 2000 --workers 5, --mode dlq, --mode metrics.
 3. Đối chiếu 0% loss (`verify_burst.py --expected-csv`), 5 lần retry 60s, DLQ Alarm & Email, Dashboard.
 4. Dọn sạch toàn bộ 25 tài nguyên (gồm 3 Log Groups) bằng `aws cloudformation delete-stack --stack-name order-fanout-stack --region us-east-1`.
 
